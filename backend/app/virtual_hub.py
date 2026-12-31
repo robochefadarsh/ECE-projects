@@ -10,13 +10,15 @@ from typing import Any, Optional
 
 from fastapi import WebSocket
 
-from app.models.schemas import FaceRecognitionSettings
+from app.models.schemas import CameraSettings, FaceRecognitionSettings, TelemetryPacket
 from app.modules.camera_manager import LaptopCameraManager
 from app.modules.database import VirtualDatabase
 from app.modules.face_recognition import FaceEngine
 from app.modules.identity_registry import IdentityRegistry
+from app.modules.physical_8051 import Physical8051Adapter
 from app.modules.security_engine import SecurityPolicyEngine
 from app.modules.visitor_logger import VisitorLogger
+from app.services.camera_manager import CameraManager as Esp32CameraManager
 
 logger = logging.getLogger("chimera_x.virtual_hub")
 
@@ -45,11 +47,29 @@ class VirtualChimeraHub:
             "auto_interval_ms": int(saved.get("auto_interval_ms", 1200)),
             "mirror_webcam": bool(saved.get("mirror_webcam", True)),
             "muted": bool(saved.get("muted", False)),
+            # Dual-mode interchangeable hardware settings
+            "hardware_mode": saved.get("hardware_mode", "SIMULATED"),
+            "serial_port": str(saved.get("serial_port", "")),
+            "serial_baud_rate": int(saved.get("serial_baud_rate", 9600)),
+            "stale_timeout_s": float(saved.get("stale_timeout_s", 6.0)),
+            "camera_source": str(saved.get("camera_source", "LAPTOP_WEBCAM")),
+            "esp32_base_url": str(saved.get("esp32_base_url", "")),
+            "esp32_camera_module": str(saved.get("esp32_camera_module", "RHYX V21-45")),
         }
+
+        self.hardware_mode: str = (
+            "ACTUAL" if self.settings["hardware_mode"] == "ACTUAL" else "SIMULATED"
+        )
 
         self.engine = FaceEngine()
         self.registry = IdentityRegistry(self.db, self.engine)
         self.camera = LaptopCameraManager()
+        self.esp32 = Esp32CameraManager(
+            CameraSettings(
+                base_url=self.settings["esp32_base_url"],
+                camera_module=self.settings["esp32_camera_module"],
+            )
+        )
         self.logger = VisitorLogger(self.db, self.engine)
         self.security = SecurityPolicyEngine(
             warning_max_cm=self.settings["warning_max_cm"],
@@ -57,6 +77,8 @@ class VirtualChimeraHub:
             alarm_on_unknown_face=self.settings["alarm_on_unknown_face"],
             buzzer_on_warning=self.settings["buzzer_on_warning"],
         )
+        self.physical = Physical8051Adapter(stale_timeout_s=self.settings["stale_timeout_s"])
+        self.physical.set_update_callback(self._handle_physical_packet_sync)
         self.security.buzzer.set_muted(self.settings["muted"])
         self.security.sensor.set_auto_mode(False, self.settings["auto_interval_ms"])
 
@@ -101,11 +123,58 @@ class VirtualChimeraHub:
                 pass
             self._ticker_task = None
 
+    def _handle_physical_packet_sync(self, packet: TelemetryPacket) -> None:
+        """Called from PySerial reader thread or bench UART frame injector."""
+        src = "ACTUAL_HARDWARE" if packet.source.value == "HARDWARE" else "SIMULATED_SERIAL"
+        self.db.record_sensor_sample(
+            timestamp=packet.timestamp,
+            distance_cm=packet.distance_cm if packet.sensor_valid else None,
+            echo_time_us=int(round(packet.distance_cm * 58)) if (packet.sensor_valid and packet.distance_cm is not None) else None,
+            sensor_valid=packet.sensor_valid,
+            security_state=packet.state.value,
+            source=src,
+        )
+        self.logger.maybe_log_controller_transition(
+            security_state=packet.state.value,
+            reason_code=f"HW_{packet.state.value}",
+            reason_text=f"Physical W78E052D reported {packet.state.value}" + (f" ({packet.distance_cm} cm)" if packet.distance_cm is not None else " (invalid reading)"),
+            distance_cm=packet.distance_cm if packet.sensor_valid else None,
+            echo_time_us=int(round(packet.distance_cm * 58)) if (packet.sensor_valid and packet.distance_cm is not None) else None,
+            buzzer_active=packet.alarm,
+            camera_status=self.camera.status,
+            data_source=src,
+        )
+        if self._loop and self._loop.is_running() and self.hardware_mode == "ACTUAL":
+            asyncio.run_coroutine_threadsafe(self.broadcast_state("physical_telemetry"), self._loop)
+
+    def set_hardware_mode(self, mode: str) -> dict[str, Any]:
+        target = "ACTUAL" if mode.upper() == "ACTUAL" else "SIMULATED"
+        if target == self.hardware_mode:
+            return self.get_snapshot()
+
+        self.hardware_mode = target
+        self.settings["hardware_mode"] = target
+        self.db.save_settings_dict(self.settings)
+
+        if target == "ACTUAL":
+            # Stop virtual auto-sweep so simulated readings never pollute actual mode
+            self.security.sensor.set_auto_mode(False)
+            self.logger.reset_tracker()
+        else:
+            # Close physical serial safely when returning to Simulated mode
+            self.physical.disconnect()
+            self.logger.reset_tracker()
+            self.security.tick()
+
+        return self.get_snapshot()
+
     async def _auto_tick_loop(self) -> None:
-        """Ticks the Virtual 8051 when auto-sensor mode or test-buzzer pulse expires."""
+        """Ticks the Virtual 8051 in SIMULATED mode, or checks stale serial in ACTUAL mode."""
         while True:
             await asyncio.sleep(0.4)
             try:
+                if self.hardware_mode == "ACTUAL":
+                    continue
                 stepped = self.security.sensor.maybe_step_auto()
                 # Also refresh if buzzer test pulse just expired
                 import time
@@ -161,9 +230,18 @@ class VirtualChimeraHub:
             self.security.sensor.auto_mode,
             int(merged["auto_interval_ms"]),
         )
+        self.physical.set_stale_timeout(float(merged.get("stale_timeout_s", 6.0)))
+        if "esp32_base_url" in updates or "esp32_camera_module" in updates:
+            self.esp32.update_settings(
+                CameraSettings(
+                    base_url=str(merged.get("esp32_base_url", "")),
+                    camera_module=str(merged.get("esp32_camera_module", "RHYX V21-45")),
+                )
+            )
         self.settings = merged
         self.db.save_settings_dict(merged)
-        self.security.tick()
+        if self.hardware_mode == "SIMULATED":
+            self.security.tick()
         return dict(self.settings)
 
     def analyze_webcam_frame(
@@ -216,16 +294,23 @@ class VirtualChimeraHub:
                     ambiguous_count += 1
             classified.append((face, match))
 
-        # Step 2: Feed recognition signal into authoritative Virtual 8051 controller!
-        ctrl_state = self.security.update_recognition_signal(
-            faces_detected=len(faces),
-            authorised_names=authorised_names,
-            unknown_count=unknown_count,
-            quality_rejected_count=rejected_count,
-            ambiguous_count=ambiguous_count,
-            camera_active=(self.camera.status == "CONNECTED" or data_source == "REAL_CAMERA"),
-        )
-        reading = self.security.sensor.get_state()["reading"]
+        # Step 2: Feed recognition signal into authoritative controller (virtual only; never overrides real 8051!)
+        if self.hardware_mode == "SIMULATED":
+            ctrl_state = self.security.update_recognition_signal(
+                faces_detected=len(faces),
+                authorised_names=authorised_names,
+                unknown_count=unknown_count,
+                quality_rejected_count=rejected_count,
+                ambiguous_count=ambiguous_count,
+                camera_active=(self.camera.status == "CONNECTED" or data_source == "REAL_CAMERA"),
+            )
+            reading = self.security.sensor.get_state()["reading"]
+        else:
+            ctrl_state = self.physical.get_state()
+            reading = {
+                "distance_cm": ctrl_state["distance_cm"],
+                "echo_time_us": ctrl_state["echo_time_us"],
+            }
 
         # Step 3: Serialize detections & log deduplicated visits
         for face, match in classified:
@@ -308,14 +393,55 @@ class VirtualChimeraHub:
         recent_logs = self.db.list_logs(limit=6)["events"]
         analytics = self.db.get_analytics()
 
+        is_actual = self.hardware_mode == "ACTUAL"
+        if is_actual:
+            phys = self.physical.get_state()
+            controller_state = phys
+            lcd_state = phys["lcd"]
+            buzzer_state = phys["buzzer"]
+            sensor_state = {
+                "sensor_type": "HC-SR04 (PHYSICAL via MC8051)",
+                "connected": phys["sensor_status"] == "OK",
+                "auto_mode": False,
+                "interval_ms": 0,
+                "manual_distance_cm": phys["distance_cm"] if phys["distance_cm"] is not None else 0,
+                "trig_pulse_count": phys["cycle_count"],
+                "formula": "Reported by physical W78E052D over UART",
+                "reading": {
+                    "distance_cm": phys["distance_cm"],
+                    "echo_time_us": phys["echo_time_us"],
+                    "trig_active": phys["cpu_status"] == "CONNECTED",
+                    "echo_active": phys["sensor_status"] == "OK",
+                    "sensor_valid": phys["sensor_status"] == "OK",
+                    "status": phys["sensor_status"],
+                    "error_reason": None if phys["sensor_status"] == "OK" else phys["reason_text"],
+                    "source": phys["data_source"] or "ACTUAL_HARDWARE",
+                    "timestamp": phys["last_eval_at"],
+                },
+                "history": [],
+            }
+            mode_banner = "ACTUAL HARDWARE MODE — PHYSICAL MC8051"
+        else:
+            controller_state = self.security.controller.get_state()
+            sensor_state = self.security.sensor.get_state()
+            lcd_state = self.security.lcd.get_state()
+            buzzer_state = self.security.buzzer.get_state()
+            mode_banner = "VIRTUAL 8051 — SIMULATION MODE"
+
         return {
-            "mode_banner": "VIRTUAL 8051 — SIMULATION MODE",
-            "hardware_mode": "VIRTUAL",
+            "mode_banner": mode_banner,
+            "hardware_mode": self.hardware_mode,
             "timestamp": datetime.now().isoformat(),
-            "virtual_8051": self.security.controller.get_state(),
-            "sensor": self.security.sensor.get_state(),
-            "lcd": self.security.lcd.get_state(),
-            "buzzer": self.security.buzzer.get_state(),
+            "virtual_8051": controller_state,
+            "sensor": sensor_state,
+            "lcd": lcd_state,
+            "buzzer": buzzer_state,
+            "physical_hardware": {
+                "serial": self.physical.serial.get_status(),
+                "ports": self.physical.list_ports(),
+                "esp32": self.esp32.get_status(),
+                "camera_source": self.settings.get("camera_source", "LAPTOP_WEBCAM"),
+            },
             "camera": self.camera.get_state(),
             "recognition": {
                 "model": self.engine.get_model_info(),

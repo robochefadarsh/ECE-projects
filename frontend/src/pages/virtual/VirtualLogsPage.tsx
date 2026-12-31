@@ -107,6 +107,8 @@ export const VirtualLogsPage: React.FC<VirtualLogsPageProps> = ({ onRefresh, onN
           </select>
           <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className="rounded border border-[#263956] bg-[#06090F] px-2.5 py-1.5 text-xs text-slate-200">
             <option value="ALL">All Sources</option>
+            <option value="ACTUAL_HARDWARE">ACTUAL_HARDWARE</option>
+            <option value="SIMULATED_SERIAL">SIMULATED_SERIAL</option>
             <option value="REAL_CAMERA">REAL_CAMERA</option>
             <option value="SIMULATION_DATA">SIMULATION_DATA</option>
             <option value="TEST_DATA">TEST_DATA</option>

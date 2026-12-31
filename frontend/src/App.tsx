@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { OverviewPage } from './pages/virtual/OverviewPage';
 import { TestLabPage } from './pages/virtual/TestLabPage';
 import { VirtualAnalyticsPage } from './pages/virtual/VirtualAnalyticsPage';
@@ -23,7 +24,7 @@ import { VirtualRegistryPage } from './pages/virtual/VirtualRegistryPage';
 import { VirtualSettingsPage } from './pages/virtual/VirtualSettingsPage';
 import { VirtualSurveillancePage } from './pages/virtual/VirtualSurveillancePage';
 import { getWsUrl, vapi } from './services/virtualApi';
-import type { VirtualPageId, VirtualSnapshot } from './types/virtual';
+import type { HardwareMode, VirtualPageId, VirtualSnapshot } from './types/virtual';
 
 interface Toast {
   id: number;
@@ -37,7 +38,7 @@ const NAV: Array<{ id: VirtualPageId; label: string; sub: string; icon: React.Co
   { id: 'surveillance', label: 'Live Surveillance', sub: 'Laptop webcam AI', icon: Camera },
   { id: 'identities', label: 'Identity Registry', sub: '4 authorised slots', icon: ScanFace },
   { id: 'logs', label: 'Visitor Logs', sub: 'Events & snapshots', icon: Users },
-  { id: 'hardware', label: 'Virtual Hardware', sub: '8051 & HC-SR04', icon: Cpu },
+  { id: 'hardware', label: 'Hardware & Bridge', sub: 'Virtual / Actual 8051', icon: Cpu },
   { id: 'testlab', label: 'Test Lab', sub: '8 preset scenarios', icon: FlaskConical },
   { id: 'analytics', label: 'Analytics', sub: 'Charts & trends', icon: BarChart3 },
   { id: 'settings', label: 'Settings', sub: 'Thresholds & policy', icon: Settings },
@@ -51,6 +52,24 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [now, setNow] = useState(new Date());
+  const [modeConfirm, setModeConfirm] = useState<HardwareMode | null>(null);
+
+  const switchMode = async (target: HardwareMode) => {
+    setModeConfirm(null);
+    try {
+      const next = await vapi.setHardwareMode(target);
+      setSnap(next);
+      notify(
+        target === 'ACTUAL' ? 'Switched to ACTUAL HARDWARE MODE' : 'Switched to SIMULATED HARDWARE MODE',
+        target === 'ACTUAL'
+          ? 'Connect your physical W78E052D COM port in Hardware & Bridge. Virtual controls disabled.'
+          : 'Virtual 8051, HC-SR04, LCD, and active buzzer simulation enabled.',
+        target === 'ACTUAL' ? 'warning' : 'info'
+      );
+    } catch (err) {
+      notify('Mode Switch Failed', (err as Error).message, 'danger');
+    }
+  };
 
   const notify = useCallback((title: string, detail?: string, tone: Toast['tone'] = 'info') => {
     const id = Date.now() + Math.random();
@@ -195,9 +214,33 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <span className="hidden rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-200 sm:inline">
-              VIRTUAL 8051 — SIMULATION MODE
-            </span>
+            {/* Interchangeable Dual-Mode Toggle */}
+            <div className="flex items-center rounded-md border border-[#263956] bg-[#06090F] p-0.5 font-mono text-[10px]">
+              <button
+                type="button"
+                onClick={() => snap?.hardware_mode !== 'SIMULATED' && setModeConfirm('SIMULATED')}
+                className={`rounded px-2 py-1 font-bold uppercase transition ${
+                  snap?.hardware_mode !== 'ACTUAL'
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Use Virtual 8051, HC-SR04, LCD, and active buzzer"
+              >
+                Simulated
+              </button>
+              <button
+                type="button"
+                onClick={() => snap?.hardware_mode !== 'ACTUAL' && setModeConfirm('ACTUAL')}
+                className={`rounded px-2 py-1 font-bold uppercase transition ${
+                  snap?.hardware_mode === 'ACTUAL'
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/45'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Connect physical W78E052D MC8051 via USB-to-Serial"
+              >
+                Actual HW
+              </button>
+            </div>
             <span
               className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${
                 connected
@@ -212,6 +255,32 @@ export default function App() {
             </span>
           </div>
         </header>
+
+        {/* Active Hardware Mode Banner */}
+        {snap && (
+          <div
+            className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider ${
+              snap.hardware_mode === 'ACTUAL'
+                ? snap.virtual_8051.cpu_status === 'CONNECTED'
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                  : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                : 'border-cyan-500/25 bg-cyan-500/10 text-cyan-200'
+            }`}
+          >
+            <span>
+              {snap.hardware_mode === 'ACTUAL'
+                ? `ACTUAL HARDWARE MODE — Physical W78E052D (${snap.virtual_8051.cpu_status})`
+                : 'SIMULATED HARDWARE MODE — Virtual 8051, HC-SR04, LCD & Buzzer'}
+            </span>
+            <button
+              type="button"
+              onClick={() => navClick('hardware')}
+              className="underline decoration-dotted hover:text-white"
+            >
+              {snap.hardware_mode === 'ACTUAL' ? 'Open Serial Bridge' : 'Open Virtual Bench'}
+            </button>
+          </div>
+        )}
 
         {!loading && !connected && (
           <div className="flex items-center justify-between border-b border-red-500/40 bg-red-500/15 px-4 py-1.5 text-xs text-red-200">
@@ -275,6 +344,24 @@ export default function App() {
           </div>
         ))}
       </div>
+
+      <ConfirmDialog
+        open={modeConfirm !== null}
+        title={
+          modeConfirm === 'ACTUAL'
+            ? 'Switch to ACTUAL HARDWARE MODE?'
+            : 'Switch to SIMULATED HARDWARE MODE?'
+        }
+        description={
+          modeConfirm === 'ACTUAL'
+            ? 'Virtual sensor sliders, buzzer tests, and Test Lab simulation presets will be paused. Live security state will come ONLY from your physical W78E052D over USB-to-Serial (shown as DISCONNECTED until a COM port sends valid UART frames).'
+            : 'Closes any active serial connection and switches back to the Virtual 8051 microcontroller, virtual HC-SR04 slider, virtual 16×2 LCD, and virtual buzzer.'
+        }
+        confirmLabel={modeConfirm === 'ACTUAL' ? 'Switch to Actual HW' : 'Switch to Simulated'}
+        tone="warning"
+        onConfirm={() => modeConfirm && switchMode(modeConfirm)}
+        onCancel={() => setModeConfirm(null)}
+      />
     </div>
   );
 }

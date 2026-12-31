@@ -11,6 +11,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.models.schemas import CameraSettings
 from app.modules import database as db_mod
 from app.modules.ultrasonic_simulator import SensorPreset
 from app.virtual_hub import VirtualChimeraHub
@@ -67,6 +68,28 @@ class ReviewPayload(BaseModel):
     note: Optional[str] = None
 
 
+class HardwareModePayload(BaseModel):
+    mode: Literal["SIMULATED", "ACTUAL"]
+
+
+class SerialConnectPayload(BaseModel):
+    port: str
+    baud_rate: int = Field(default=9600, ge=1200, le=921600)
+
+
+class SerialInjectPayload(BaseModel):
+    frame: str = Field(..., min_length=1, max_length=512)
+
+
+class Esp32ConfigPayload(BaseModel):
+    base_url: str = ""
+    camera_module: str = "RHYX V21-45"
+
+
+class CameraSourcePayload(BaseModel):
+    camera_source: Literal["LAPTOP_WEBCAM", "ESP32_CAM"]
+
+
 @router.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok", "mode": "VIRTUAL_8051", "service": "chimera-x-virtual"}
@@ -77,12 +100,103 @@ async def get_full_state(request: Request) -> dict[str, Any]:
     return _hub(request).get_snapshot()
 
 
+# -------------------- Dual-Mode Hardware Switch & Physical MC8051 Serial --------------------
+
+
+@router.post("/hardware/mode")
+async def switch_hardware_mode(payload: HardwareModePayload, request: Request) -> dict[str, Any]:
+    hub = _hub(request)
+    snap = hub.set_hardware_mode(payload.mode)
+    await hub.broadcast_state("hardware_mode_changed")
+    return snap
+
+
+@router.get("/hardware/serial/ports")
+async def get_serial_ports(request: Request) -> dict[str, Any]:
+    hub = _hub(request)
+    return {
+        "ports": hub.physical.list_ports(),
+        "serial": hub.physical.serial.get_status(),
+    }
+
+
+@router.post("/hardware/serial/connect")
+async def connect_physical_serial(payload: SerialConnectPayload, request: Request) -> dict[str, Any]:
+    hub = _hub(request)
+    hub.settings["serial_port"] = payload.port.strip()
+    hub.settings["serial_baud_rate"] = payload.baud_rate
+    hub.db.save_settings_dict(hub.settings)
+    serial_res = hub.physical.connect(payload.port.strip(), payload.baud_rate)
+    await hub.broadcast_state("serial_updated")
+    return {"serial": serial_res, "state": hub.get_snapshot()}
+
+
+@router.post("/hardware/serial/disconnect")
+async def disconnect_physical_serial(request: Request) -> dict[str, Any]:
+    hub = _hub(request)
+    serial_res = hub.physical.disconnect()
+    await hub.broadcast_state("serial_updated")
+    return {"serial": serial_res, "state": hub.get_snapshot()}
+
+
+@router.post("/hardware/serial/inject")
+async def inject_serial_frame(payload: SerialInjectPayload, request: Request) -> dict[str, Any]:
+    """Bench-test UART parsing by injecting a raw JSON/KV/CSV line (tagged SIMULATED_SERIAL)."""
+    hub = _hub(request)
+    pkt, err = hub.physical.inject_test_frame(payload.frame)
+    await hub.broadcast_state("serial_updated")
+    return {
+        "accepted": pkt is not None,
+        "error": err,
+        "packet": pkt.model_dump(mode="json") if pkt else None,
+        "state": hub.get_snapshot(),
+    }
+
+
+@router.post("/hardware/esp32/config")
+async def configure_esp32(payload: Esp32ConfigPayload, request: Request) -> dict[str, Any]:
+    hub = _hub(request)
+    hub.settings["esp32_base_url"] = payload.base_url.strip()
+    hub.settings["esp32_camera_module"] = payload.camera_module.strip() or "RHYX V21-45"
+    hub.db.save_settings_dict(hub.settings)
+    hub.esp32.update_settings(
+        CameraSettings(
+            base_url=hub.settings["esp32_base_url"],
+            camera_module=hub.settings["esp32_camera_module"],
+        )
+    )
+    await hub.broadcast_state("esp32_updated")
+    return hub.get_snapshot()
+
+
+@router.post("/hardware/esp32/probe")
+async def probe_esp32(request: Request) -> dict[str, Any]:
+    hub = _hub(request)
+    res = await hub.esp32.probe()
+    await hub.broadcast_state("esp32_updated")
+    return {"esp32": res, "state": hub.get_snapshot()}
+
+
+@router.post("/hardware/camera-source")
+async def set_camera_source(payload: CameraSourcePayload, request: Request) -> dict[str, Any]:
+    hub = _hub(request)
+    hub.settings["camera_source"] = payload.camera_source
+    hub.db.save_settings_dict(hub.settings)
+    await hub.broadcast_state("camera_updated")
+    return hub.get_snapshot()
+
+
 # -------------------- Virtual Ultrasonic & Virtual 8051 --------------------
 
 
 @router.post("/sensor/distance")
 async def set_sensor_distance(payload: DistancePayload, request: Request) -> dict[str, Any]:
     hub = _hub(request)
+    if hub.hardware_mode == "ACTUAL":
+        raise HTTPException(
+            status_code=409,
+            detail="Virtual distance slider is disabled in ACTUAL HARDWARE MODE. Switch to SIMULATED mode to simulate readings.",
+        )
     reading = hub.security.sensor.set_distance(payload.distance_cm)
     ctrl = hub.security.tick(reading)
     hub.db.record_sensor_sample(
@@ -105,6 +219,11 @@ async def set_sensor_distance(payload: DistancePayload, request: Request) -> dic
 @router.post("/sensor/preset")
 async def apply_sensor_preset(payload: PresetPayload, request: Request) -> dict[str, Any]:
     hub = _hub(request)
+    if hub.hardware_mode == "ACTUAL":
+        raise HTTPException(
+            status_code=409,
+            detail="Virtual sensor presets are disabled in ACTUAL HARDWARE MODE.",
+        )
     reading = hub.security.sensor.apply_preset(payload.preset)
     ctrl = hub.security.tick(reading)
     hub.db.record_sensor_sample(
@@ -128,6 +247,11 @@ async def apply_sensor_preset(payload: PresetPayload, request: Request) -> dict[
 @router.post("/sensor/auto")
 async def set_sensor_auto(payload: AutoModePayload, request: Request) -> dict[str, Any]:
     hub = _hub(request)
+    if hub.hardware_mode == "ACTUAL":
+        raise HTTPException(
+            status_code=409,
+            detail="Auto-sweep simulation is disabled in ACTUAL HARDWARE MODE.",
+        )
     hub.security.sensor.set_auto_mode(payload.enabled, payload.interval_ms)
     if payload.interval_ms is not None:
         hub.settings["auto_interval_ms"] = payload.interval_ms
@@ -149,6 +273,11 @@ async def set_buzzer_mute(payload: MutePayload, request: Request) -> dict[str, A
 @router.post("/buzzer/test")
 async def test_buzzer(request: Request) -> dict[str, Any]:
     hub = _hub(request)
+    if hub.hardware_mode == "ACTUAL":
+        raise HTTPException(
+            status_code=409,
+            detail="Virtual buzzer test is disabled in ACTUAL HARDWARE MODE (physical buzzer is controlled by MC8051).",
+        )
     hub.security.controller.test_buzzer()
     await hub.broadcast_state("buzzer_updated")
     return hub.get_snapshot()
@@ -448,6 +577,11 @@ async def save_settings(payload: dict[str, Any], request: Request) -> dict[str, 
 async def run_test_scenario(test_id: int, request: Request) -> dict[str, Any]:
     """Execute predefined virtual hardware + AI scenarios honestly tagged TEST_DATA."""
     hub = _hub(request)
+    if hub.hardware_mode == "ACTUAL":
+        raise HTTPException(
+            status_code=409,
+            detail="Test Lab simulation scenarios require SIMULATED HARDWARE MODE. Switch modes in the top bar first.",
+        )
     result: dict[str, Any] = {"test_id": test_id, "passed": False}
 
     if test_id == 1:

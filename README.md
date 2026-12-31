@@ -4,6 +4,9 @@ An end-to-end **Virtual 8051 + Local AI Face Recognition** security monitoring p
 
 ## Key Features
 
+- **Interchangeable Dual Hardware Modes** (top-header toggle):
+  - **`SIMULATED` Mode** — Virtual Nuvoton W78E052D (8051), virtual HC-SR04 slider/presets/auto-sweep (`Echo µs / 58`), virtual 16×2 LCD, virtual 5V active buzzer (Web Audio API), and 8-scenario Test Lab.
+  - **`ACTUAL` Mode** — Connects to a physical **W78E052D (MC8051)** via PySerial USB-to-Serial (JSON / KV / CSV UART parser), mirrors physical LCD/buzzer state, stays honestly `DISCONNECTED` when unplugged, and supports optional **ESP32-CAM (`RHYX V21-45`)** URL configuration. Virtual simulation controls are automatically locked (`409 Conflict`) in `ACTUAL` mode.
 - **Virtual Nuvoton W78E052D (8051) Controller** (`VIRTUAL 8051 — SIMULATION MODE`): authoritative security state machine (`SAFE`, `WARNING`, `DANGER`, `SENSOR_ERROR`), virtual `P0–P3` port states, cycle counter, and configurable policies.
 - **Virtual HC-SR04 Ultrasonic Sensor**: implements `Distance (cm) = Echo time (µs) / 58`, `2–400 cm` manual slider, quick presets, random/auto sweep, and timeout/disconnect handling (never coerces fault to `0 cm`).
 - **Virtual 16×2 LCD & 5V Active Buzzer**: authentic HD44780-style backlit matrix + Web Audio API beep synthesizer driven strictly by the Virtual 8051 output.

@@ -29,6 +29,7 @@ async def lifespan(app: FastAPI):
     )
     yield
     await hub.stop_background_loop()
+    hub.physical.disconnect()
     logging.getLogger("chimera_x").info("CHIMERA X virtual backend stopped.")
 
 

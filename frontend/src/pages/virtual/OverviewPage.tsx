@@ -29,6 +29,7 @@ const LEVEL_STYLES = {
   WARNING: { text: 'text-amber-400', bg: 'bg-amber-500/10', border: 'border-amber-500/45', Icon: ShieldAlert },
   DANGER: { text: 'text-red-400', bg: 'bg-red-500/15', border: 'border-red-500/55', Icon: AlertOctagon },
   SENSOR_ERROR: { text: 'text-orange-400', bg: 'bg-orange-500/10', border: 'border-orange-500/45', Icon: Radio },
+  DISCONNECTED: { text: 'text-slate-400', bg: 'bg-slate-500/10', border: 'border-slate-500/35', Icon: Radio },
 };
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({
@@ -67,10 +68,16 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">
-                    Virtual 8051 Authoritative Decision
+                    {snap.hardware_mode === 'ACTUAL' ? 'Physical MC8051 Authoritative Decision' : 'Virtual 8051 Authoritative Decision'}
                   </span>
-                  <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-cyan-200">
-                    SIMULATION MODE
+                  <span
+                    className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
+                      snap.hardware_mode === 'ACTUAL'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                        : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                    }`}
+                  >
+                    {snap.hardware_mode === 'ACTUAL' ? 'ACTUAL HARDWARE MODE' : 'SIMULATION MODE'}
                   </span>
                 </div>
                 <div className="mt-1 flex items-baseline gap-3">
@@ -177,7 +184,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               onClick={() => onNavigate('hardware')}
               className="rounded border border-[#263956] bg-[#101929] px-2.5 py-1 font-mono text-[10px] text-cyan-300 hover:border-cyan-500/40"
             >
-              Adjust Slider
+              {snap.hardware_mode === 'ACTUAL' ? 'Serial Bridge' : 'Adjust Slider'}
             </button>
           </div>
           <DistanceGauge

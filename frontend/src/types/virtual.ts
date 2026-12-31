@@ -8,7 +8,9 @@ export type VirtualPageId =
   | 'analytics'
   | 'settings';
 
-export type SecurityLevel = 'SAFE' | 'WARNING' | 'DANGER' | 'SENSOR_ERROR';
+export type SecurityLevel = 'SAFE' | 'WARNING' | 'DANGER' | 'SENSOR_ERROR' | 'DISCONNECTED';
+export type HardwareMode = 'SIMULATED' | 'ACTUAL';
+export type CameraSourceType = 'LAPTOP_WEBCAM' | 'ESP32_CAM';
 export type BuzzerPattern = 'OFF' | 'WARNING_PULSE' | 'DANGER_CONTINUOUS' | 'TEST_BEEP';
 export type SensorPreset = 'SAFE' | 'WARNING' | 'DANGER' | 'DISCONNECTED' | 'RANDOM';
 
@@ -199,6 +201,44 @@ export interface VirtualSettings {
   auto_interval_ms: number;
   mirror_webcam: boolean;
   muted: boolean;
+  hardware_mode: HardwareMode;
+  serial_port: string;
+  serial_baud_rate: number;
+  stale_timeout_s: number;
+  camera_source: CameraSourceType;
+  esp32_base_url: string;
+  esp32_camera_module: string;
+}
+
+export interface PhysicalHardwareState {
+  serial: {
+    pyserial_available: boolean;
+    status: string;
+    port: string;
+    baud_rate: number;
+    last_error: string | null;
+    last_rx_time: string | null;
+    last_raw_frame: string | null;
+    frames_received: number;
+    frames_rejected: number;
+    is_stale: boolean;
+    recent_logs: Array<{ timestamp: string; level: string; message: string }>;
+  };
+  ports: Array<{ device: string; description: string; hwid: string }>;
+  esp32: {
+    status: string;
+    wifi_status: string;
+    configured: boolean;
+    configured_ip: string | null;
+    camera_module: string;
+    base_url: string;
+    stream_url: string;
+    capture_url: string;
+    status_url: string;
+    last_successful_connection: string | null;
+    last_error: string | null;
+  };
+  camera_source: CameraSourceType;
 }
 
 export interface TestLabResult {
@@ -228,12 +268,13 @@ export interface VirtualAnalytics {
 
 export interface VirtualSnapshot {
   mode_banner: string;
-  hardware_mode: string;
+  hardware_mode: HardwareMode;
   timestamp: string;
   virtual_8051: Virtual8051State;
   sensor: UltrasonicState;
   lcd: VirtualLcdState;
   buzzer: VirtualBuzzerState;
+  physical_hardware: PhysicalHardwareState;
   camera: LaptopCameraState;
   recognition: {
     model: {

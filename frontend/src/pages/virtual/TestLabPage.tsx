@@ -55,8 +55,27 @@ export const TestLabPage: React.FC<TestLabPageProps> = ({
     onNotify('Simulation Reset', 'All virtual hardware returned to SAFE standby.', 'info');
   };
 
+  const isActual = snap.hardware_mode === 'ACTUAL';
+
   return (
     <div className="space-y-4">
+      {isActual && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 p-3.5 text-xs text-amber-200">
+          <span>
+            <strong>Test Lab is paused in ACTUAL HARDWARE MODE</strong> so simulated scenarios cannot mix with physical MC8051 signals.
+          </span>
+          <button
+            onClick={async () => {
+              const next = await vapi.setHardwareMode('SIMULATED');
+              onState(next);
+              onNotify('Switched to SIMULATED Mode', 'Test Lab scenarios enabled.', 'info');
+            }}
+            className="rounded border border-cyan-500/50 bg-[#0B121E] px-3 py-1 font-mono text-[10px] font-semibold text-cyan-200 hover:bg-[#141E30]"
+          >
+            Switch to Simulated
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="font-mono text-sm font-bold uppercase tracking-wider text-slate-100">

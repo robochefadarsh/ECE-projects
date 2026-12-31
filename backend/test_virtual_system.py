@@ -24,7 +24,7 @@ def main() -> None:
                 # Health & initial state
                 assert client.get("/api/health").status_code == 200
                 st = client.get("/api/state").json()
-                assert st["hardware_mode"] == "VIRTUAL"
+                assert st["hardware_mode"] == "SIMULATED"
                 assert st["mode_banner"] == "VIRTUAL 8051 — SIMULATION MODE"
                 assert st["recognition"]["model"]["ready"] is True
                 assert st["recognition"]["pending_identities"] == 4

@@ -1,5 +1,7 @@
 import type {
+  CameraSourceType,
   DetectionBox,
+  HardwareMode,
   LaptopCameraState,
   SensorPreset,
   TestLabResult,
@@ -35,6 +37,48 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const vapi = {
   getState: () => req<VirtualSnapshot>('/api/state'),
+
+  setHardwareMode: (mode: HardwareMode) =>
+    req<VirtualSnapshot>('/api/hardware/mode', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+
+  connectSerial: (port: string, baud_rate: number) =>
+    req<{ serial: VirtualSnapshot['physical_hardware']['serial']; state: VirtualSnapshot }>(
+      '/api/hardware/serial/connect',
+      { method: 'POST', body: JSON.stringify({ port, baud_rate }) }
+    ),
+
+  disconnectSerial: () =>
+    req<{ serial: VirtualSnapshot['physical_hardware']['serial']; state: VirtualSnapshot }>(
+      '/api/hardware/serial/disconnect',
+      { method: 'POST' }
+    ),
+
+  injectSerialFrame: (frame: string) =>
+    req<{ accepted: boolean; error?: string; state: VirtualSnapshot }>(
+      '/api/hardware/serial/inject',
+      { method: 'POST', body: JSON.stringify({ frame }) }
+    ),
+
+  configEsp32: (base_url: string, camera_module = 'RHYX V21-45') =>
+    req<VirtualSnapshot>('/api/hardware/esp32/config', {
+      method: 'POST',
+      body: JSON.stringify({ base_url, camera_module }),
+    }),
+
+  probeEsp32: () =>
+    req<{ esp32: VirtualSnapshot['physical_hardware']['esp32']; state: VirtualSnapshot }>(
+      '/api/hardware/esp32/probe',
+      { method: 'POST' }
+    ),
+
+  setCameraSource: (camera_source: CameraSourceType) =>
+    req<VirtualSnapshot>('/api/hardware/camera-source', {
+      method: 'POST',
+      body: JSON.stringify({ camera_source }),
+    }),
 
   setDistance: (distance_cm: number) =>
     req<VirtualSnapshot>('/api/sensor/distance', {
